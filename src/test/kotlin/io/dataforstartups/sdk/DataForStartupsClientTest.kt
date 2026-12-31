@@ -60,7 +60,7 @@ class DataForStartupsClientTest {
         exchange.requestBody.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
 
     @Test
-    fun `listDatasets sends Bearer auth header and parses all 7 datasets`() {
+    fun `listDatasets sends Bearer auth header and parses all 11 datasets`() {
         var capturedAuth: String? = null
         var capturedUserAgent: String? = null
         server.createContext("/v1/datasets") { exchange ->
@@ -78,7 +78,11 @@ class DataForStartupsClientTest {
                     {"id": "mac-app-directories", "title": "Mac App Directories", "description": "Mac dirs", "schema_family": "directory", "fields": ["id", "name"], "updated_at": "2026-12-21"},
                     {"id": "x-launches", "title": "X Launches", "description": "Launches on X", "schema_family": "x_launch", "fields": ["id", "likes"], "updated_at": "2026-12-21"},
                     {"id": "startup-credits", "title": "Startup Credits", "description": "Cloud credits", "schema_family": "perk", "fields": ["id", "provider"], "updated_at": "2026-12-21"},
-                    {"id": "oss-perks", "title": "OSS Perks", "description": "Open source perks", "schema_family": "perk", "fields": ["id", "provider"], "updated_at": "2026-12-21"}
+                    {"id": "oss-perks", "title": "OSS Perks", "description": "Open source perks", "schema_family": "perk", "fields": ["id", "provider"], "updated_at": "2026-12-21"},
+                    {"id": "ambassador-programs", "title": "Ambassador Programs", "description": "Programs", "schema_family": "ambassador", "access": "free", "fields": ["id", "company"], "updated_at": "2026-12-21"},
+                    {"id": "founder-posts", "title": "Founder Posts", "description": "Posts", "schema_family": "post", "access": "paid", "fields": ["id", "hook"], "updated_at": "2026-12-21"},
+                    {"id": "ugc-posts", "title": "UGC Posts", "description": "Videos", "schema_family": "ugc", "access": "paid", "fields": ["id", "brand"], "updated_at": "2026-12-21"},
+                    {"id": "angel-investors", "title": "Angel Investors", "description": "Angels", "schema_family": "angel", "access": "free", "fields": ["id", "name"], "updated_at": "2026-12-21"}
                   ]
                 }
                 """.trimIndent(),
@@ -90,11 +94,94 @@ class DataForStartupsClientTest {
 
         assertEquals("Bearer dfs_test_secret_123", capturedAuth)
         assertEquals("dataforstartups-kotlin-sdk/${DataForStartupsClient.VERSION}", capturedUserAgent)
-        assertEquals(7, datasets.size)
+        assertEquals(11, datasets.size)
         assertEquals(Datasets.STARTUP_DIRECTORIES, datasets[0].id)
         assertEquals(SchemaFamilies.DIRECTORY, datasets[0].schemaFamily)
         assertEquals(SchemaFamilies.X_LAUNCH, datasets[4].schemaFamily)
         assertEquals(SchemaFamilies.PERK, datasets[6].schemaFamily)
+        assertEquals(
+            listOf(
+                Datasets.AMBASSADOR_PROGRAMS to SchemaFamilies.AMBASSADOR,
+                Datasets.FOUNDER_POSTS to SchemaFamilies.POST,
+                Datasets.UGC_POSTS to SchemaFamilies.UGC,
+                Datasets.ANGEL_INVESTORS to SchemaFamilies.ANGEL,
+            ),
+            datasets.drop(7).map { it.id to it.schemaFamily },
+        )
+        assertEquals(listOf("free", "paid", "paid", "free"), datasets.drop(7).map { it.access })
+    }
+
+    @Test
+    fun `datasets, families, access and error codes it does not know are kept`() {
+        server.createContext("/v1/datasets") { exchange ->
+            respond(
+                exchange,
+                200,
+                """{"datasets": [{"id": "moon-landings", "title": "Moon Landings", "description": "Not real", "schema_family": "lunar", "access": "invite_only", "fields": ["id"], "updated_at": "2026-12-31"}]}""",
+            )
+        }
+        server.createContext("/v1/datasets/moon-landings") { exchange ->
+            respond(
+                exchange,
+                200,
+                """{"dataset": "moon-landings", "title": "Moon Landings", "description": "Not real", "schema_family": "lunar", "access": "invite_only", "updated_at": "2026-12-31", "fields": [{"name": "crater", "type": "geo_shape", "description": "Where"}]}""",
+            )
+        }
+        server.createContext("/v1/datasets/moon-landings/query") { exchange ->
+            respond(exchange, 200, """{"rows": [{"id": "m1"}], "next_cursor": null, "preview_limited": true}""")
+        }
+        server.createContext("/v1/datasets/moon-landings/export") { exchange ->
+            respond(exchange, 409, """{"error": "moon_closed", "message": "Come back later."}""")
+        }
+
+        val client = DataForStartupsClient(token = "tok", baseUrl = baseUrl)
+
+        val summary = client.listDatasets().single()
+        assertEquals("moon-landings", summary.id)
+        assertEquals("lunar", summary.schemaFamily)
+        assertEquals("invite_only", summary.access)
+
+        val description = client.describeDataset(summary.id)
+        assertEquals("lunar", description.schemaFamily)
+        assertEquals("invite_only", description.access)
+        assertEquals("geo_shape", description.fields.single().type)
+
+        val page = client.queryDataset(summary.id)
+        assertEquals("m1", page.rows.single()["id"])
+        assertTrue(page.previewLimited)
+
+        val ex = assertFailsWith<ApiException> { client.exportDataset(summary.id, ExportFormat.CSV) }
+        assertEquals("moon_closed", ex.errorCode)
+        assertEquals("Come back later.", ex.message)
+    }
+
+    @Test
+    fun `queryAll hands over earlier rows before row_limit_reached with resetsAt`() {
+        server.createContext("/v1/datasets/angel-investors/query") { exchange ->
+            if ("c2" in readRequestBody(exchange)) {
+                respond(
+                    exchange,
+                    402,
+                    """{"error": "row_limit_reached", "message": "You used the 10,000 rows of this month.", "resets_at": "2027-01-01T00:00:00.000Z"}""",
+                )
+            } else {
+                respond(exchange, 200, """{"rows": [{"id": "a1"}, {"id": "a2"}], "next_cursor": "c2"}""")
+            }
+        }
+
+        val client = DataForStartupsClient(token = "tok", baseUrl = baseUrl)
+        val ids = mutableListOf<Any?>()
+        val ex = assertFailsWith<PaymentRequiredException> {
+            for (row in client.queryAll(Datasets.ANGEL_INVESTORS)) {
+                ids += row["id"]
+            }
+        }
+
+        assertEquals(listOf<Any?>("a1", "a2"), ids)
+        assertEquals("row_limit_reached", ex.errorCode)
+        assertEquals("You used the 10,000 rows of this month.", ex.message)
+        assertEquals("2027-01-01T00:00:00.000Z", ex.resetsAt)
+        assertNull(ex.checkoutUrl)
     }
 
     @Test

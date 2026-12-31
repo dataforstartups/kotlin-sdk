@@ -25,17 +25,25 @@ class AuthenticationException(
     errorCode: String? = null,
 ) : DataForStartupsException(message, statusCode, errorCode)
 
-/** Raised on HTTP 402 (`payment_required`) with an optional Dodo Payments [checkoutUrl]. */
+/**
+ * Raised on HTTP 402. [errorCode] says why: `payment_required` when the plan does not include it,
+ * `row_limit_reached` when the rows of the month are used up or a file needs more than are left.
+ *
+ * [checkoutUrl] is where to upgrade, if that helps. [resetsAt] is when you get new rows, as an
+ * ISO 8601 date-time. It comes with `row_limit_reached`.
+ */
 class PaymentRequiredException(
     message: String,
     val checkoutUrl: String? = null,
     statusCode: Int = 402,
     errorCode: String? = "payment_required",
+    val resetsAt: String? = null,
 ) : DataForStartupsException(message, statusCode, errorCode) {
     override fun toString(): String {
         val checkoutPart = checkoutUrl?.let { ", checkoutUrl=$it" } ?: ""
+        val resetsPart = resetsAt?.let { ", resetsAt=$it" } ?: ""
         val codePart = errorCode?.let { ", errorCode=$it" } ?: ""
-        return "PaymentRequiredException(statusCode=$statusCode$codePart$checkoutPart, message=$message)"
+        return "PaymentRequiredException(statusCode=$statusCode$codePart$checkoutPart$resetsPart, message=$message)"
     }
 }
 

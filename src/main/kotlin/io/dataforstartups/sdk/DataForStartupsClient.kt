@@ -4,6 +4,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -121,7 +122,8 @@ class DataForStartupsClient(
         } else {
             nextCursorElement.jsonPrimitive.content
         }
-        return QueryResponse(rows = rows, nextCursor = nextCursor)
+        val previewLimited = (root["preview_limited"] as? JsonPrimitive)?.booleanOrNull ?: false
+        return QueryResponse(rows = rows, nextCursor = nextCursor, previewLimited = previewLimited)
     }
 
     /** Convenience overload for [queryDataset]. */
@@ -146,6 +148,9 @@ class DataForStartupsClient(
      *
      * Continues paging whenever `next_cursor` is non-empty and differs from the previous cursor,
      * even if the current page's `rows` list is empty.
+     *
+     * Every row counts towards your month. Keep each row as it arrives: when a later page fails,
+     * `toList()` throws and drops the rows it had collected, while a loop has already handed them to you.
      */
     fun queryAll(
         dataset: String,
@@ -220,7 +225,11 @@ class DataForStartupsClient(
         request = ExportRequest(format = format, filters = filters),
     )
 
-    /** `GET /v1/exports/{exportId}` — Downloads a generated CSV or JSON export as raw text. */
+    /**
+     * `GET /v1/exports/{exportId}` — Downloads a generated CSV or JSON export as raw text.
+     *
+     * The link works for 15 minutes and 3 downloads.
+     */
     fun downloadExport(exportId: String): String {
         require(exportId.isNotBlank()) { "exportId must not be blank" }
         return executeRequest(
@@ -372,6 +381,7 @@ class DataForStartupsClient(
                 checkoutUrl = parsed?.checkoutUrl?.let { SensitiveDataRedactor.redact(it, resolvedToken) },
                 statusCode = status,
                 errorCode = errorCode ?: "payment_required",
+                resetsAt = parsed?.resetsAt?.let { SensitiveDataRedactor.redact(it, resolvedToken) },
             )
             404 -> NotFoundException(
                 message = safeMessage,
@@ -396,7 +406,7 @@ class DataForStartupsClient(
         URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20")
 
     companion object {
-        const val VERSION = "0.1.0"
+        const val VERSION = "0.2.0"
         const val DEFAULT_BASE_URL = "https://api.dataforstartups.io"
         const val DEFAULT_MAX_RETRIES = 2
         val DEFAULT_TIMEOUT: Duration = Duration.ofSeconds(30)
